@@ -32,6 +32,16 @@ export function registerBusyWrapper(pkgId, iterations) {
   }, "WRAPPER");
 }
 
+/** A working WRAPPER on any target, registered through whatever libWrapper is current. */
+export function registerWrapperOn(pkgId, target, iterations) {
+  return libWrapper.register(pkgId, target, function (wrapped, ...args) {
+    let x = 0;
+    for (let i = 0; i < iterations; i++) x += Math.sqrt(i);
+    globalThis.__sink = x;
+    return wrapped(...args);
+  }, "WRAPPER");
+}
+
 /** One frame of a render loop: the rAF callback drives a ticker, the way PIXI's does. */
 export function rafFrame(ticker) {
   return new Promise((resolve) => {

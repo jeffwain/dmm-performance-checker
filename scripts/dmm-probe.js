@@ -1566,13 +1566,99 @@
     });
   });
 
+  /**
+   * libWrapper (1.13.x) builds its API class, freezes it, then publishes it as a global that
+   * can be neither reassigned nor redefined. The only moment `register` can be replaced is the
+   * `Object.freeze` call on the class itself, so we watch freeze until that call arrives and
+   * then put the native one back. Every package still gets the genuine libWrapper object.
+   */
+  const lwPatched = new WeakSet();
+  const nativeFreeze = Object.freeze;
+  function looksLikeLibWrapper(o) {
+    return typeof o === "function"
+      && Object.prototype.hasOwnProperty.call(o, "register")
+      && typeof o.register === "function"
+      && typeof o.unregister === "function"
+      && typeof o.unregister_all === "function"
+      && typeof o.ignore_conflicts === "function";
+  }
+  const watchingFreeze = function freeze(o) {
+    if (looksLikeLibWrapper(o) && Object.isExtensible(o)) {
+      restoreFreeze();
+      safe(() => patchLibWrapper(o, "before libWrapper froze it"), "libWrapper freeze intercept");
+    }
+    return nativeFreeze(o);
+  };
+  function restoreFreeze() {
+    // Leave it alone if something else wrapped freeze after us.
+    if (Object.freeze === watchingFreeze) Object.freeze = nativeFreeze;
+  }
+  Object.freeze = watchingFreeze;
+  // If libWrapper is not active it never freezes, so stop watching once the world is up.
+  whenGlobal("Hooks", (H) => {
+    const on = P._rawHooksOn || H.on.bind(H);
+    on("ready", restoreFreeze);
+  });
+
   whenGlobal("libWrapper", (LW) => {
-    if (!LW || typeof LW.register !== "function" || LW.__dmmPatched) return;
+    if (!LW || typeof LW.register !== "function" || lwPatched.has(LW)) return;
     if (!Object.isExtensible(LW)) {
       log("info", "libWrapper's global is frozen, so wrapper timing is unavailable. The wrapper list comes from its Register hooks.");
       return;
     }
-    LW.__dmmPatched = true;
+    patchLibWrapper(LW, "on its global");
+  });
+
+  /**
+   * libWrapper reads stacks to identify packages. Its API entry points (`register` among them)
+   * take the first package frame below libWrapper's own as the caller and refuse a package id
+   * that doesn't match, and unhandled errors get every package on their stack listed. The
+   * probe's frames sit in both paths, so they are removed from the stacks libWrapper reads.
+   */
+  const FRAME_RE = /^\s*at |@/;
+  function stripSelfFrames(err) {
+    try {
+      const s = err?.stack;
+      if (typeof s !== "string" || !SELF_RE.test(s)) return;
+      const kept = s.split("\n").filter((line) => !(SELF_RE.test(line) && FRAME_RE.test(line)));
+      Object.defineProperty(err, "stack", { value: kept.join("\n"), writable: true, configurable: true });
+    } catch (e) { /* frozen or exotic error object: leave it alone */ }
+  }
+
+  /**
+   * Run `fn` with the global `Error` replaced by a stand-in that drops the probe's frames
+   * from every stack created meanwhile. libWrapper captures its caller check with a plain
+   * `Error()`, so this is the only way to keep the probe out of it. Restored before returning.
+   */
+  let hidingSelf = false;
+  function withSelfHidden(fn) {
+    if (hidingSelf) return fn();
+    const RealError = globalThis.Error;
+    const Hidden = new Proxy(RealError, {
+      apply(target, thisArg, args) {
+        const e = Reflect.apply(target, thisArg, args);
+        stripSelfFrames(e);
+        return e;
+      },
+      construct(target, args, newTarget) {
+        const e = Reflect.construct(target, args, newTarget === Hidden ? target : newTarget);
+        stripSelfFrames(e);
+        return e;
+      }
+    });
+    hidingSelf = true;
+    globalThis.Error = Hidden;
+    try { return fn(); }
+    catch (err) { stripSelfFrames(err); throw err; }
+    finally {
+      hidingSelf = false;
+      if (globalThis.Error === Hidden) globalThis.Error = RealError;
+    }
+  }
+
+  function patchLibWrapper(LW, where) {
+    if (lwPatched.has(LW)) return;
+    lwPatched.add(LW);
     const _register = LW.register.bind(LW);
 
     LW.register = function (packageId, target, fn, type, options) {
@@ -1611,12 +1697,13 @@
           args[0] = function (...a) {
             const dt = enter(CORE);
             try { return nextFn.apply(this, a); }
+            catch (err) { stripSelfFrames(err); throw err; }
             finally { rec.passThrough += leave(dt, "downstream", key, true).dur; }
           };
         }
 
         try { return fn.apply(this, args); }
-        catch (err) { recordError(packageId, err, `libWrapper:${key}`); throw err; }
+        catch (err) { recordError(packageId, err, `libWrapper:${key}`); stripSelfFrames(err); throw err; }
         finally {
           const r = leave(t0, "libwrapper", key);
           rec.calls++;
@@ -1631,10 +1718,10 @@
         }
       };
       Object.defineProperty(wrapped, "name", { value: fn.name || "wrapper", configurable: true });
-      return _register(packageId, target, wrapped, type, options);
+      return withSelfHidden(() => _register(packageId, target, wrapped, type, options));
     };
-    log("info", "libWrapper probe attached.");
-  });
+    log("info", `libWrapper probe attached ${where}.`);
+  }
 
   // =======================================================================================
   // 9. SOCKET traffic

@@ -221,6 +221,54 @@ export function installHarness() {
   };
   globalThis.libWrapper = libWrapper;
 
+  /**
+   * Swap in a libWrapper that publishes itself the way 1.13.x does: a class whose API is
+   * frozen, then a global that can be neither reassigned nor redefined. Call it after the probe
+   * is installed, as the real one loads after the probe. Shares the dispatch registry above.
+   */
+  const nativeFreeze = Object.freeze;
+  const nativeError = Error;
+  let wrapperId = 0;
+  function installFrozenLibWrapper() {
+    class FrozenLibWrapper {
+      static get WRAPPER() { return "WRAPPER"; }
+      static get MIXED() { return "MIXED"; }
+      static get OVERRIDE() { return "OVERRIDE"; }
+      static get LISTENER() { return "LISTENER"; }
+      static register(pkg, target, fn, type = "MIXED", options = {}) {
+        // Like libWrapper's `be()`: the first package frame on the stack, other than
+        // libWrapper's own, must be the package being registered for.
+        const PKG = /\/(modules|systems|worlds)\/([^/?#]+)\//;
+        for (const line of String(Error().stack).split("\n").slice(1)) {
+          const m = PKG.exec(line);
+          if (!m || m[2] === "lib-wrapper") continue;
+          if (m[2] !== pkg) {
+            throw new Error(`Module ${m[2]} is not allowed to call libWrapper with package_id='${pkg}'.`);
+          }
+          break;
+        }
+        if (!(fn instanceof Function)) throw new Error("Parameter 'fn' must be a function.");
+        if (!registry.has(target)) registry.set(target, []);
+        registry.get(target).push({ pkg, fn, type });
+        const id = ++wrapperId;
+        Hooks.callAll("libWrapper.Register", pkg, target, type, options, id);
+        return id;
+      }
+      static unregister(pkg, target) { Hooks.callAll("libWrapper.Unregister", pkg, target, true); }
+      static unregister_all(pkg) { Hooks.callAll("libWrapper.UnregisterAll", pkg); }
+      static ignore_conflicts() {}
+      static _invoke(target, originalFn, ...args) { return libWrapper._invoke(target, originalFn, ...args); }
+    }
+    Object.freeze(FrozenLibWrapper);
+    delete globalThis.libWrapper;
+    Object.defineProperty(globalThis, "libWrapper", {
+      get: () => FrozenLibWrapper,
+      set: () => { throw new Error("Not allowed to re-assign the global instance of libWrapper"); },
+      configurable: false
+    });
+    return FrozenLibWrapper;
+  }
+
   /* ---- Foundry document layer ---- */
   class Document {
     static createDocuments(data) { return Promise.resolve(data); }
@@ -250,5 +298,6 @@ export function installHarness() {
     }
   };
 
-  return { Hooks, Ticker, Container, Document, FakeNode, Window, libWrapper, mainDocument };
+  return { Hooks, Ticker, Container, Document, FakeNode, Window, libWrapper, mainDocument,
+    installFrozenLibWrapper, nativeFreeze, nativeError };
 }

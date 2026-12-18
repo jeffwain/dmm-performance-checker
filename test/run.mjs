@@ -267,6 +267,43 @@ Hooks.callAll("libWrapper.Register", "gamma-mod", "foundry.canvas.Canvas.prototy
   ok("...and keeps its timing", timedRec?.timed === true, `timed=${timedRec?.timed}`);
 }
 
+section("libWrapper that freezes itself (1.13.x) is still timed");
+// The real one freezes its API class and publishes a global that cannot be replaced, so the
+// only chance to time wrappers is the Object.freeze call on the class.
+{
+  const errorsBefore = P.events.toArray().filter((l) => l.kind === "error").length;
+  const LW = harness.installFrozenLibWrapper();
+  ok("libWrapper is still frozen", Object.isFrozen(LW));
+  ok("the global is still libWrapper's own object", globalThis.libWrapper === LW);
+  ok("native Object.freeze is restored once libWrapper is caught", Object.freeze === harness.nativeFreeze);
+  const target = "foundry.canvas.Canvas.prototype.draw";
+  // libWrapper reads the stack to check the caller owns the package id it registers for. A
+  // module registering for itself must still pass that check with the probe in the way.
+  const selfBefore = P.owners.get("beta-mod")?.lwSelf || 0;
+  let registerError = null;
+  try { beta.registerWrapperOn("beta-mod", target, 1000000); } catch (e) { registerError = e; }
+  ok("libWrapper still sees the real caller, not the probe", registerError === null, registerError?.message);
+  ok("the global Error is restored after register", globalThis.Error === harness.nativeError);
+  for (let i = 0; i < 3; i++) libWrapper._invoke(target, () => 1);
+  const recs = (P.libWrapper.get(target) || []).filter((r) => r.owner === "beta-mod");
+  ok("one record despite both register and its hook seeing it", recs.length === 1, `n=${recs.length}`);
+  ok("the wrapper is timed", recs[0]?.timed === true && recs[0]?.calls === 3,
+    `timed=${recs[0]?.timed} calls=${recs[0]?.calls}`);
+  ok("its own cost is charged to its package", (P.owners.get("beta-mod")?.lwSelf || 0) - selfBefore > 1,
+    `lwSelf=${P.owners.get("beta-mod")?.lwSelf}`);
+
+  // libWrapper lists every package frame in an unhandled error's stack. Errors from the code a
+  // wrapper calls into must not list the probe.
+  let downstreamError = null;
+  try { libWrapper._invoke(target, () => { throw new Error("core blew up"); }); } catch (e) { downstreamError = e; }
+  ok("an error from downstream still reaches the caller", downstreamError?.message === "core blew up");
+  ok("...without the probe's frames in its stack", !/\/modules\/dmm-performance-checker\//.test(downstreamError?.stack || ""),
+    String(downstreamError?.stack).split("\n").filter((l) => /\/modules\/dmm-performance-checker\//.test(l)).join(" | "));
+  ok("no libWrapper errors logged",
+    P.events.toArray().filter((l) => l.kind === "error").length === errorsBefore,
+    P.events.toArray().filter((l) => l.kind === "error").map((l) => l.text).join(" | "));
+}
+
 section("Listener retention: closing a sheet must not look like a leak");
 P.listeners.clear();
 let sheetEls = beta.attachSheetListeners(() => {
