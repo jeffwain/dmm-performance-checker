@@ -44,6 +44,14 @@ test("manifestFiles lists scripts, styles and language files", () => {
   assert.deepEqual(files, ["module/main.mjs", "a.css", "languages/en.json"]);
 });
 
+test("manifestFiles accepts the { src } form of styles that Foundry v13+ allows", () => {
+  const files = manifestFiles({
+    scripts: ["scripts/probe.js"],
+    styles: [{ src: "styles/a.css", layer: "modules" }, "b.css"],
+  });
+  assert.deepEqual(files, ["scripts/probe.js", "styles/a.css", "b.css"]);
+});
+
 test("packageEntries includes standard paths plus custom manifest roots, or uses configured list", () => {
   const entries = packageEntries({ esmodules: ["./src/main.mjs"] });
   assert.ok(entries.includes("README.md"));

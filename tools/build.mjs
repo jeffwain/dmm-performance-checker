@@ -63,7 +63,8 @@ export function manifestFiles(manifest) {
   return [
     ...(manifest.esmodules ?? []),
     ...(manifest.scripts ?? []),
-    ...(manifest.styles ?? []),
+    // Foundry v13+ allows a style entry to be { src, layer } instead of a path.
+    ...(manifest.styles ?? []).map((style) => (typeof style === "string" ? style : style?.src)),
     ...(manifest.languages ?? []).map((lang) => lang.path),
   ];
 }
