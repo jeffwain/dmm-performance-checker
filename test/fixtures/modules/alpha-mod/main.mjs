@@ -47,6 +47,19 @@ export function tickerWork(ticker) {
   });
 }
 
+/** A libWrapper WRAPPER body that just calls the next function in the chain. */
+export function callThrough(next) {
+  return next();
+}
+
+export function heavyTickerWork(ticker, iterations) {
+  ticker.add(function alphaHeavyTick() {
+    let x = 0;
+    for (let i = 0; i < iterations; i++) x += Math.sqrt(i);
+    globalThis.__sink = x;
+  });
+}
+
 export async function dbWork() {
   await foundry.abstract.Document.updateDocuments([{ _id: "a" }, { _id: "b" }]);
 }

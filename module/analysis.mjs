@@ -43,9 +43,12 @@ export function scorecard({ resources = [], canvas = null, memory = null } = {})
     // wrapper's owner look like the worst offender in the world.
     const observerMs = (o.observerTotal || 0) + (o.idleTotal || 0);
     const observerSelfMs = (o.observerSelf || 0) + (o.idleTotal || 0);
-    const cpuMs = o.hookTotal + o.timerTotal + o.listenerTotal + o.tickerTotal + o.rafTotal
+    // rAF is charged its self time: PIXI's rAF callback is the frame loop, and its inclusive
+    // time is every ticker callback in the frame, each already billed to its own owner.
+    const rafMs = o.rafSelf ?? o.rafTotal;
+    const cpuMs = o.hookTotal + o.timerTotal + o.listenerTotal + o.tickerTotal + rafMs
       + (o.lwSelf || 0) + observerMs;
-    const selfMs = o.hookSelf + o.timerSelf + o.listenerSelf + o.tickerTotal + (o.lwSelf || 0)
+    const selfMs = o.hookSelf + o.timerSelf + rafMs + o.listenerSelf + o.tickerTotal + (o.lwSelf || 0)
       + observerSelfMs;
     const lwInclusive = o.lwInclusive || 0;
     const res = resById.get(o.id);
@@ -85,7 +88,7 @@ export function scorecard({ resources = [], canvas = null, memory = null } = {})
         libWrapper: o.lwSelf || 0,
         ticker: o.tickerTotal,
         listeners: o.listenerSelf,
-        timers: o.timerSelf + o.rafTotal,
+        timers: o.timerSelf + rafMs,
         observers: observerSelfMs
       },
 

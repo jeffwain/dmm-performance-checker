@@ -349,10 +349,10 @@ export class FindingDetail extends ApplicationV2 {
       ${table("dlw", [
         { key: "target", label: "Wrapped target" },
         { key: "type", label: "Type" },
-        { key: "calls", label: "Calls", align: "right", render: (x) => num(x.calls) },
-        { key: "self", label: "Own", align: "right", render: (x) => `<b>${ms(x.self)}</b>` },
-        { key: "inclusive", label: "Enveloped", align: "right", render: (x) => `<span class="dmm-dim">${ms(x.inclusive)}</span>` },
-        { key: "ratio", label: "Own share", align: "right", render: (x) => `${x.ratio.toFixed(1)}%` }
+        { key: "calls", label: "Calls", align: "right", render: (x) => (x.timed ? num(x.calls) : "—") },
+        { key: "self", label: "Own", align: "right", render: (x) => (x.timed ? `<b>${ms(x.self)}</b>` : "—") },
+        { key: "inclusive", label: "Enveloped", align: "right", render: (x) => (x.timed ? `<span class="dmm-dim">${ms(x.inclusive)}</span>` : "—") },
+        { key: "ratio", label: "Own share", align: "right", render: (x) => (x.timed ? `${x.ratio.toFixed(1)}%` : "—") }
       ], e.libWrapper)}
       <p class="dmm-help">Only <b>Own</b> is charged to this package. A low own-share means it is a pass-through
       wrapper and the cost belongs to whatever it wraps, not to this package.</p>
@@ -1056,7 +1056,8 @@ export class PerformanceDashboard extends ApplicationV2 {
       subtracted. <b>Enveloped</b> is everything that ran inside it, including the original core function.
       Only <b>Own</b> is charged to the package, and the difference between the two columns is the point:
       a pure pass-through wrapper on a hot function shows a colossal envelope and a trivial own cost, and it is
-      not the problem. libWrapper itself wraps <code>Application.prototype._render</code> exactly this way to catch
+      not the problem. A dash means the wrapper was seen but not timed: current libWrapper freezes its API, so the
+      probe can list wrappers but cannot measure them. libWrapper itself wraps <code>Application.prototype._render</code> exactly this way to catch
       render errors, so its envelope is the total cost of every application render this session.</p>
       <p class="dmm-help">Wrapper <b>depth</b> matters separately: each layer adds a call frame to every invocation
       of the wrapped function, so a deeply-stacked hot target is a cost in its own right.</p>
@@ -1064,12 +1065,14 @@ export class PerformanceDashboard extends ApplicationV2 {
         { key: "target", label: "Wrapped target" },
         { key: "depth", label: "Depth", align: "right" },
         { key: "owners", label: "Packages" },
-        { key: "calls", label: "Calls", align: "right", render: (r) => num(r.calls) },
-        { key: "self", label: "Own", align: "right", render: (r) => `<b>${ms(r.self)}</b>` },
-        { key: "inclusive", label: "Enveloped", align: "right", render: (r) => `<span class="dmm-dim">${ms(r.inclusive)}</span>` },
-        { key: "ratio", label: "Own share", align: "right", render: (r) => `${r.ratio.toFixed(1)}%` },
-        { key: "maxSelf", label: "Worst own", align: "right", render: (r) => ms(r.maxSelf) }
-      ], [...p.libWrapper.entries()].map(([target, list]) => {
+        { key: "calls", label: "Calls", align: "right", render: (r) => (r.timed ? num(r.calls) : "—") },
+        { key: "self", label: "Own", align: "right", render: (r) => (r.timed ? `<b>${ms(r.self)}</b>` : "—") },
+        { key: "inclusive", label: "Enveloped", align: "right", render: (r) => (r.timed ? `<span class="dmm-dim">${ms(r.inclusive)}</span>` : "—") },
+        { key: "ratio", label: "Own share", align: "right", render: (r) => (r.timed ? `${r.ratio.toFixed(1)}%` : "—") },
+        { key: "maxSelf", label: "Worst own", align: "right", render: (r) => (r.timed ? ms(r.maxSelf) : "—") }
+      ], [...p.libWrapper.entries()].map(([target, all]) => {
+        // Records without `live` predate the inventory and were never unregistered.
+        const list = all.filter((l) => l.live !== false);
         const self = list.reduce((a, b) => a + b.self, 0);
         const inclusive = list.reduce((a, b) => a + b.inclusive, 0);
         return {
@@ -1079,9 +1082,10 @@ export class PerformanceDashboard extends ApplicationV2 {
           calls: list.reduce((a, b) => a + b.calls, 0),
           self, inclusive,
           ratio: inclusive > 0 ? (self / inclusive) * 100 : 0,
-          maxSelf: Math.max(0, ...list.map((l) => l.maxSelf))
+          maxSelf: Math.max(0, ...list.map((l) => l.maxSelf)),
+          timed: list.some((l) => l.timed !== false)
         };
-      }).sort((a, b) => b.self - a.self).slice(0, 60), { sort: this.sorts.lw })}
+      }).filter((r) => r.depth > 0).sort((a, b) => b.self - a.self || b.depth - a.depth).slice(0, 60), { sort: this.sorts.lw })}
     </div>` : ""}`;
   }
 
@@ -1938,8 +1942,9 @@ export class PerformanceDashboard extends ApplicationV2 {
       for (const [target, list] of p.libWrapper) {
         for (const w of list) {
           if (w.owner !== ownerId) continue;
+          if (w.live === false) continue;
           ev.libWrapper.push({
-            target, type: w.type, calls: w.calls, self: w.self, inclusive: w.inclusive,
+            target, type: w.type, timed: w.timed !== false, calls: w.calls, self: w.self, inclusive: w.inclusive,
             ratio: w.inclusive > 0 ? (w.self / w.inclusive) * 100 : 0
           });
         }

@@ -1,12 +1,12 @@
 {
   "id": "dmm-performance-checker",
-  "type": "module",
   "title": "The Dice Monster's Performance Checker",
   "description": "Per-module performance forensics for Foundry VTT. Attributes CPU time, frame cost, DOM churn, timers, listeners, network, database writes, memory growth and canvas load to the specific module responsible. Includes live module muting for zero-reload A/B testing and long-session drift tracking.",
   "version": "1.1.1",
   "authors": [
     {
-      "name": "hightouch"
+      "name": "hightouch",
+      "flags": {}
     }
   ],
   "compatibility": {
@@ -21,26 +21,32 @@
     "module/main.mjs"
   ],
   "styles": [
-    "styles/dmm-performance-checker.css"
+    {
+      "src": "styles/dmm-performance-checker.css"
+    }
   ],
   "languages": [
     {
       "lang": "en",
       "name": "English",
-      "path": "lang/en.json"
+      "path": "lang/en.json",
+      "flags": {}
     }
   ],
-  "socket": false,
   "url": "https://github.com/jeffwain/dmm-performance-checker",
   "manifest": "https://github.com/jeffwain/dmm-performance-checker/releases/latest/download/module.json",
-  "download": "https://github.com/jeffwain/dmm-performance-checker/releases/latest/download/module.zip",
+  "download": "https://github.com/jeffwain/dmm-performance-checker/releases/download/v1.1.1/module.zip",
   "bugs": "https://github.com/jeffwain/dmm-performance-checker/issues",
-  "packs": [],
-  "relationships": {},
   "flags": {
     "hotReload": {
-      "extensions": ["css", "json"],
-      "paths": ["styles", "lang"]
+      "extensions": [
+        "css",
+        "json"
+      ],
+      "paths": [
+        "styles",
+        "lang"
+      ]
     }
   }
 }

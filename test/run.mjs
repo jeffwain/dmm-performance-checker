@@ -216,6 +216,57 @@ ok("nested wrappers do not double-count downstream time",
   lwRec.self < lwRec.inclusive * 0.2,
   `after nesting: self=${lwRec.self.toFixed(3)} inclusive=${lwRec.inclusive.toFixed(2)}`);
 
+section("libWrapper dispatch frames do not take the blame for what they dispatch to");
+// Reproduces a real export: core's canvas registered its ticker functions (#applyRenderFlags,
+// #animateSources, tickerUpdate…) from inside a libWrapper-wrapped method, and every one of
+// them was billed to "lib-wrapper" because its dispatch frame was the first package frame.
+const lwFixture = await import("./fixtures/modules/lib-wrapper/main.mjs");
+const coreFixture = await import("./fixtures/client/canvas.mjs");
+{
+  const t = new PIXI.Ticker();
+  // core caller -> libWrapper -> alpha's wrapper -> libWrapper -> core original -> ticker.add
+  lwFixture.dispatch(() => alpha.callThrough(() => lwFixture.dispatch(() => coreFixture.drawCanvas(t))));
+  ok("core code reached through libWrapper is attributed to core",
+    P.ticker.get("core")?.fns.has("coreApplyRenderFlags") === true,
+    `owners=${[...P.ticker.entries()].filter(([, r]) => r.fns.has("coreApplyRenderFlags")).map(([k]) => k).join(" | ")}`);
+
+  const t2 = new PIXI.Ticker();
+  lwFixture.dispatch(() => alpha.heavyTickerWork(t2, 10));
+  ok("a wrapper's own registration is still its own",
+    P.ticker.get("alpha-mod")?.fns.has("alphaHeavyTick") === true);
+
+  const lwIv = lwFixture.ownInterval(60000);
+  ok("libWrapper's own code is still libWrapper's", P.liveIntervals.get(lwIv)?.owner === "lib-wrapper",
+    `owner=${P.liveIntervals.get(lwIv)?.owner}`);
+  clearInterval(lwIv);
+}
+
+section("libWrapper wrapper inventory from its own hooks");
+// Real libWrapper freezes its global, so `libWrapper.register` cannot be patched. It does fire
+// libWrapper.Register / Unregister / UnregisterAll, which is enough to know who wraps what.
+Hooks.callAll("libWrapper.Register", "gamma-mod", "foundry.canvas.Canvas.prototype.draw", "WRAPPER", {}, 41);
+Hooks.callAll("libWrapper.Register", "gamma-mod", "foundry.canvas.Canvas.prototype.tearDown", "MIXED", {}, 42);
+{
+  const rec = (P.libWrapper.get("foundry.canvas.Canvas.prototype.draw") || []).find((r) => r.owner === "gamma-mod");
+  ok("Register hook recorded the wrapper", !!rec, `targets=${[...P.libWrapper.keys()].join(" | ")}`);
+  ok("wrapper type recorded", rec?.type === "WRAPPER", `type=${rec?.type}`);
+  ok("wrapper is live", rec?.live === true);
+  ok("hook-only wrappers are marked untimed", rec?.timed === false);
+  Hooks.callAll("libWrapper.Unregister", "gamma-mod", "foundry.canvas.Canvas.prototype.draw", false);
+  ok("Unregister hook marks it not live", rec?.live === false);
+  Hooks.callAll("libWrapper.UnregisterAll", "gamma-mod");
+  const rec2 = (P.libWrapper.get("foundry.canvas.Canvas.prototype.tearDown") || []).find((r) => r.owner === "gamma-mod");
+  ok("UnregisterAll marks every wrapper of the package not live", rec2?.live === false);
+  ok("the inventory listeners are not billed as hook callbacks",
+    ![...P.hooks.keys()].some((k) => k.startsWith("libWrapper.")),
+    `keys=${[...P.hooks.keys()].filter((k) => k.startsWith("libWrapper.")).join(" | ")}`);
+  const timedRec = (P.libWrapper.get("Application.prototype._render") || []).find((r) => r.owner === "lib-wrapper");
+  Hooks.callAll("libWrapper.Register", "lib-wrapper", "Application.prototype._render", "WRAPPER", {}, 1);
+  ok("a wrapper seen by both paths is recorded once",
+    (P.libWrapper.get("Application.prototype._render") || []).filter((r) => r.owner === "lib-wrapper").length === 1);
+  ok("...and keeps its timing", timedRec?.timed === true, `timed=${timedRec?.timed}`);
+}
+
 section("Listener retention: closing a sheet must not look like a leak");
 P.listeners.clear();
 let sheetEls = beta.attachSheetListeners(() => {
@@ -538,6 +589,24 @@ ok("the active system uses its real title", sysRow?.title === "D&D Fifth Edition
 const coreRow = rows.find((r) => r.id === "core");
 ok("Foundry core is not reported as uninstalled", !coreRow || coreRow.installed === true,
   `installed=${coreRow?.installed}`);
+// A render loop: beta's rAF callback drives a ticker that runs alpha's expensive callback.
+// The ticker time is alpha's; billing it to beta too counts the same milliseconds twice.
+{
+  const loopTicker = new PIXI.Ticker();
+  alpha.heavyTickerWork(loopTicker, 400000);
+  for (let i = 0; i < 3; i++) await beta.rafFrame(loopTicker);
+  const bo = P.owners.get("beta-mod");
+  const tickMs = P.owners.get("alpha-mod").tickerTotal;
+  ok("rAF self time is recorded", typeof bo.rafSelf === "number" && bo.rafSelf < bo.rafTotal,
+    `rafSelf=${bo.rafSelf} rafTotal=${bo.rafTotal?.toFixed(2)}`);
+  const loopRows = analysis.scorecard({});
+  const betaRow = loopRows.find((r) => r.id === "beta-mod");
+  ok("a rAF loop is not charged for the ticker callbacks it drives",
+    betaRow.costMix.timers < tickMs * 0.5,
+    `beta timers=${betaRow.costMix.timers.toFixed(2)} alpha ticker=${tickMs.toFixed(2)}`);
+  ok("...nor in its CPU total", betaRow.cpuMs < tickMs * 0.5,
+    `beta cpuMs=${betaRow.cpuMs.toFixed(2)} alpha ticker=${tickMs.toFixed(2)}`);
+}
 const f = analysis.findings({ rows });
 ok("findings render without throwing", Array.isArray(f));
 ok("heapTrend handles short series", analysis.heapTrend(P.samples.toArray()).valid === false);

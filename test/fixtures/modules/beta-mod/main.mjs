@@ -32,6 +32,13 @@ export function registerBusyWrapper(pkgId, iterations) {
   }, "WRAPPER");
 }
 
+/** One frame of a render loop: the rAF callback drives a ticker, the way PIXI's does. */
+export function rafFrame(ticker) {
+  return new Promise((resolve) => {
+    requestAnimationFrame(function betaFrame() { ticker.tick(1); resolve(); });
+  });
+}
+
 /** Attach listeners to a throwaway element, the way an application does on render. */
 export function attachSheetListeners(makeEl, count) {
   const els = [];

@@ -162,7 +162,9 @@
       // timers
       timeoutRegs: 0, intervalRegs: 0, rafRegs: 0,
       timerCalls: 0, timerTotal: 0, timerSelf: 0, timerMax: 0,
-      rafCalls: 0, rafTotal: 0,
+      // rafSelf excludes nested instrumented work: PIXI's rAF callback runs the whole ticker,
+      // whose callbacks are already billed to their own owners.
+      rafCalls: 0, rafTotal: 0, rafSelf: 0,
       // observers + idle callbacks. Kept apart from `timer*` because their cost has a
       // different cause and a different fix: an observer fires because the page changed
       // under it, not because someone scheduled it.
@@ -209,6 +211,12 @@
   // ---------------------------------------------------------------------------------------
   const PKG_RE = /\/(modules|systems|worlds)\/([^/?#]+)\//;
   const SELF_RE = new RegExp(`/modules/${MODULE_ID}/`);
+  /**
+   * Packages whose frames are dispatch plumbing. Every libWrapper-wrapped method runs through
+   * lib-wrapper.js, so core code reached through a wrapper chain has a lib-wrapper frame just
+   * outside it.
+   */
+  const TRAMPOLINES = new Set(["lib-wrapper"]);
   /** Cache: a given stack line resolves to the same owner forever. */
   const lineCache = new Map();
 
@@ -259,6 +267,10 @@
       const o = ownerFromLine(line);
       if (o === null) continue;
       if (o === CORE) { if (core === null) core = CORE; continue; } // remember, keep looking
+      // Core code whose caller is libWrapper's dispatch is core's own original method running
+      // at the end of a wrapper chain. Without this, libWrapper gets billed for core's render
+      // loop and everything else core does inside a wrapped method.
+      if (core && TRAMPOLINES.has(o)) break;
       result = o;
       break;
     }
@@ -530,6 +542,8 @@
     log("info", `Hooks patched. Pre-existing callbacks: ${P.preExisting} (early=${P.early}).`);
 
     const _on = H.on.bind(H);
+    // For the probe's own listeners, which must not show up as anyone's hook cost.
+    P._rawHooksOn = _on;
     const _once = H.once ? H.once.bind(H) : null;
     const _off = H.off.bind(H);
 
@@ -678,7 +692,7 @@
           catch (err) { recordError(ownerId, err, "requestAnimationFrame"); throw err; }
           finally {
             const r = leave(t0, "raf", "requestAnimationFrame");
-            o.rafCalls++; o.rafTotal += r.dur;
+            o.rafCalls++; o.rafTotal += r.dur; o.rafSelf += r.self;
           }
         });
       };
@@ -1513,19 +1527,18 @@
     return true;
   }
 
-  whenGlobal("libWrapper", (LW) => {
-    if (!LW || typeof LW.register !== "function" || LW.__dmmPatched) return;
-    LW.__dmmPatched = true;
-    const _register = LW.register.bind(LW);
-
-    LW.register = function (packageId, target, fn, type, options) {
-      const key = String(target);
-      let list = P.libWrapper.get(key);
-      if (!list) P.libWrapper.set(key, (list = []));
-      const wantsNext = takesNext(LW, type);
-      const rec = {
-        owner: packageId, target: key,
-        type: typeof type === "string" ? type : (wantsNext ? "WRAPPER/MIXED" : "OVERRIDE/LISTENER"),
+  /** The live record for one package's wrapper on one target, created if missing. */
+  function lwRecord(packageId, target, type, timed) {
+    const key = String(target);
+    let list = P.libWrapper.get(key);
+    if (!list) P.libWrapper.set(key, (list = []));
+    let rec = list.find((r) => r.owner === packageId && r.live);
+    if (!rec) {
+      rec = {
+        owner: packageId, target: key, type, live: true,
+        // False when all we know is that the wrapper exists (from libWrapper's hooks), not
+        // what it costs.
+        timed,
         calls: 0,
         // `inclusive` is the whole envelope: this wrapper plus everything downstream of it.
         // `self` is this wrapper's own code only. For a pass-through wrapper the two differ by
@@ -1533,6 +1546,41 @@
         inclusive: 0, self: 0, max: 0, maxSelf: 0, passThrough: 0
       };
       list.push(rec);
+    }
+    return rec;
+  }
+
+  // Inventory from libWrapper's own hooks. Current libWrapper freezes its global, so these are
+  // the only record of who wraps what.
+  whenGlobal("Hooks", (H) => {
+    const on = P._rawHooksOn || H.on.bind(H);
+    on("libWrapper.Register", (packageId, target, type, options, wrapperId) => {
+      const rec = lwRecord(packageId, target, typeof type === "string" ? type : String(type), false);
+      rec.wrapperId = wrapperId;
+    });
+    on("libWrapper.Unregister", (packageId, target) => {
+      for (const r of P.libWrapper.get(String(target)) || []) if (r.owner === packageId) r.live = false;
+    });
+    on("libWrapper.UnregisterAll", (packageId) => {
+      for (const list of P.libWrapper.values()) for (const r of list) if (r.owner === packageId) r.live = false;
+    });
+  });
+
+  whenGlobal("libWrapper", (LW) => {
+    if (!LW || typeof LW.register !== "function" || LW.__dmmPatched) return;
+    if (!Object.isExtensible(LW)) {
+      log("info", "libWrapper's global is frozen, so wrapper timing is unavailable. The wrapper list comes from its Register hooks.");
+      return;
+    }
+    LW.__dmmPatched = true;
+    const _register = LW.register.bind(LW);
+
+    LW.register = function (packageId, target, fn, type, options) {
+      const key = String(target);
+      const wantsNext = takesNext(LW, type);
+      const rec = lwRecord(packageId, key,
+        typeof type === "string" ? type : (wantsNext ? "WRAPPER/MIXED" : "OVERRIDE/LISTENER"), true);
+      rec.timed = true;
       const o = owner(packageId);
 
       const wrapped = function (...args) {

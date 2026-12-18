@@ -125,8 +125,12 @@ export function installHarness() {
   globalThis.cancelIdleCallback = (h) => clearTimeout(h);
 
   if (typeof globalThis.requestAnimationFrame !== "function") {
-    globalThis.requestAnimationFrame = (fn) => setTimeout(() => fn(performance.now()), 16);
-    globalThis.cancelAnimationFrame = (h) => clearTimeout(h);
+    // Captured now, before the probe patches them: a real rAF is not a setTimeout, and going
+    // through the patched one would time every frame a second time as a timeout.
+    const nativeSetTimeout = setTimeout;
+    const nativeClearTimeout = clearTimeout;
+    globalThis.requestAnimationFrame = (fn) => nativeSetTimeout(() => fn(performance.now()), 16);
+    globalThis.cancelAnimationFrame = (h) => nativeClearTimeout(h);
   }
   if (!performance.memory) {
     let used = 100e6;
